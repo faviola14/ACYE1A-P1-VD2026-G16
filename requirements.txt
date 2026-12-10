@@ -1,0 +1,5 @@
+fastapi
+uvicorn
+pymongo[srv]
+paho-mqtt>=2.0
+python-dotenv
