@@ -1,0 +1,1 @@
+export const MQTT_URL = `ws://${location.hostname}:9001`;

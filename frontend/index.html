@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Casa Inteligente</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div><small>Estado global de la casa</small><h1 id="global">—</h1></div>
+  <div id="conn">Conectando al broker…</div>
+</header>
+<main>
+  <h2>En vivo</h2>
+  <div class="grid">
+    <div class="card"><div class="k">Temperatura</div><div class="v" id="temp">—</div></div>
+    <div class="card"><div class="k">Humedad</div><div class="v" id="hum">—</div></div>
+    <div class="card"><div class="k">Cisterna (abajo)</div><div class="v" id="cis">—</div><span class="badge" id="cisE">—</span></div>
+    <div class="card"><div class="k">Tinaco (arriba)</div><div class="v" id="tin">—</div><span class="badge" id="tinE">—</span></div>
+    <div class="card"><div class="k">Luz ambiental (LDR)</div><div class="v" id="luz">—</div><span class="badge" id="luces">—</span></div>
+    <div class="card"><div class="k">Gas / humo</div><div class="v" id="gas">—</div><span class="badge" id="gasE">—</span></div>
+    <div class="card"><div class="k">Garaje</div><div class="v" id="garaje">—</div><div class="hint" id="obst"></div></div>
+    <div class="card"><div class="k">Ventilación</div><span class="badge" id="vent">—</span><div class="k" style="margin-top:8px">Alarma</div><span class="badge" id="alarma">—</span></div>
+    <div class="card"><div class="k">Último acceso RFID</div><div id="rfid">Sin lecturas</div></div>
+  </div>
+
+  <h2>Controles remotos</h2>
+  <div class="grid">
+    <div class="card"><div class="k">Iluminación exterior</div>
+      <div class="ctl"><select id="mLuces"><option>AUTOMATICO</option><option>MANUAL</option></select>
+      <button id="bLuces"></button></div><div class="hint" id="hLuces"></div></div>
+    <div class="card"><div class="k">Ventilador</div>
+      <div class="ctl"><select id="mVent"><option>AUTOMATICO</option><option>MANUAL</option></select>
+      <button id="bVent"></button></div><div class="hint" id="hVent"></div></div>
+    <div class="card"><div class="k">Portón del garaje</div><div class="hint">Se necesita una tarjeta para abrirla</div></div>
+  </div>
+
+  <h2>Gráficas históricas</h2>
+  <div class="charts">
+    <div class="card"><canvas id="cTemp"></canvas></div><div class="card"><canvas id="cHum"></canvas></div>
+    <div class="card"><canvas id="cGas"></canvas></div><div class="card"><canvas id="cLuz"></canvas></div>
+  </div>
+
+  <h2>Historial</h2>
+  <div class="tabs" id="tabs"></div>
+  <div class="tbl"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+const MQTT_URL = `ws://${location.hostname}:9001`;  
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const S = {global:"—", gas:"—", modo:{luces:"AUTOMATICO", ventilador:"AUTOMATICO"}, luces:"OFF", vent:"—"};
+
+const nivel = s => /EMERGENCIA|ALERTA|ALARMA_ON/.test(s) ? "danger" : /ADVERTENCIA|Abierto/.test(s) ? "warn" : /NORMAL|LLENO|ON|MANUAL|Cerrado|ALARMA_OFF/.test(s) ? "ok" : "";
+function badge(id, txt){ const e=$(id); e.textContent=txt; e.className="badge "+nivel(txt); }
+
+
+const client = mqtt.connect(MQTT_URL);
+client.on("connect", () => { $("conn").textContent = "Conectado en vivo"; client.subscribe("casa/#"); });
+client.on("close", () => $("conn").textContent = "Sin conexión con el broker");
+client.on("message", (topic, buf) => {
+  const v = buf.toString(), t = topic.replace("casa/", "");
+  const num = x => $(x).textContent;
+  switch (t) {
+    case "sensores/temperatura": $("temp").textContent = v + " °C"; break;
+    case "sensores/humedad_ambiente": $("hum").textContent = v + " %"; break;
+    case "sensores/nivel_cisterna": $("cis").textContent = v; break;
+    case "sensores/nivel_tinaco": $("tin").textContent = v; break;
+    case "sensores/luz": $("luz").textContent = v; break;
+    case "sensores/gas": $("gas").textContent = v; break;
+    case "sensores/auto_presente": $("obst").textContent = v === "1" ? "Vehículo detectado en la entrada" : "Entrada despejada"; break;
+    case "sensores/rfid": try { const d = JSON.parse(v);
+        $("rfid").innerHTML = `<span class="badge ${d.resultado==="ACCESO_CONCEDIDO"?"ok":"danger"}">${esc(d.resultado)}</span><div class="hint">${esc(d.usuario)} · ${esc(d.uid)}</div>`; } catch {} break;
+    case "actuadores/ventilador": S.vent = v; badge("vent", v); break;
+    case "actuadores/luces": S.luces = v; badge("luces", "Luces " + v); break;
+    case "actuadores/garaje": $("garaje").textContent = v; break;
+    case "actuadores/alarma": badge("alarma", v); break;
+    case "estado/global": S.global = v; $("global").textContent = v;
+      $("top").className = v === "EMERGENCIA" ? "danger" : v === "ADVERTENCIA" ? "warn" : ""; break;
+    case "estado/gas": S.gas = v; badge("gasE", v); break;
+    case "estado/cisterna": badge("cisE", v); break;
+    case "estado/tinaco": badge("tinE", v); break;
+    case "estado/modos": try { Object.assign(S.modo, JSON.parse(v)); } catch {} break;
+  }
+  controles();
+});
+
+
+const emergencia = () => S.global === "EMERGENCIA" || S.gas === "GAS_EMERGENCIA";
+function controles() {
+  $("mLuces").value = S.modo.luces; $("mVent").value = S.modo.ventilador;
+  const lMan = S.modo.luces === "MANUAL", vMan = S.modo.ventilador === "MANUAL", emer = emergencia();
+  $("bLuces").textContent = S.luces === "ON" ? "Apagar luces" : "Encender luces";
+  $("bLuces").disabled = !lMan;
+  $("hLuces").textContent = lMan ? "" : "Cambia a modo MANUAL para controlar las luces.";
+  $("bVent").textContent = /ON|MANUAL|EMERGENCIA/.test(S.vent) ? "Apagar ventilador" : "Encender ventilador";
+  $("bVent").disabled = !vMan || emer;
+  $("hVent").textContent = emer ? "Bloqueado: hay una emergencia activa." : vMan ? "" : "Cambia a modo MANUAL para controlar el ventilador.";
+}
+const enviar = (topic, obj) => client.publish("casa/control/" + topic, JSON.stringify(obj));
+$("mLuces").onchange = e => { S.modo.luces = e.target.value; enviar("manual", {dispositivo:"luces", modo:e.target.value}); controles(); };
+$("mVent").onchange = e => { S.modo.ventilador = e.target.value; enviar("manual", {dispositivo:"ventilador", modo:e.target.value}); controles(); };
+$("bLuces").onclick = () => enviar("remoto", {dispositivo:"luces", accion: S.luces === "ON" ? "OFF" : "ON"});
+$("bVent").onclick = () => enviar("remoto", {dispositivo:"ventilador", accion: /ON|MANUAL|EMERGENCIA/.test(S.vent) ? "OFF" : "ON"});
+controles();
+
+
+const mk = (id, label, color) => new Chart($(id), {type:"line", data:{labels:[], datasets:[{label, data:[], borderColor:color, tension:.3, pointRadius:0}]},
+  options:{animation:false, maintainAspectRatio:false, plugins:{title:{display:true, text:label}, legend:{display:false}}, scales:{x:{ticks:{maxTicksLimit:6}}}}});
+const charts = {temperatura:mk("cTemp","Temperatura (°C)","#b42318"), humedad_ambiente:mk("cHum","Humedad (%)","#0f766e"),
+                gas:mk("cGas","Gas / humo","#b7791f"), luz:mk("cLuz","Luz (LDR)","#4a6fa5")};
+async function cargarGraficas() {
+  for (const [src, ch] of Object.entries(charts)) {
+    try { const r = await (await fetch(`/api/readings?source=${src}&limit=60`)).json();
+      ch.data.labels = r.map(x => new Date(x.timestamp).toLocaleTimeString());
+      ch.data.datasets[0].data = r.map(x => x.value); ch.update(); } catch {}
+  }
+}
+
+
+const TABLAS = {events:["Eventos y alertas", ["timestamp","source","status"]], commands:["Comandos remotos", ["timestamp","source","status"]],
+                rfid:["Accesos RFID", ["timestamp","uid","usuario","resultado"]]};
+let tabla = "events";
+$("tabs").innerHTML = Object.entries(TABLAS).map(([k,[n]]) => `<button data-k="${k}">${n}</button>`).join("");
+$("tabs").onclick = e => { if (e.target.dataset.k) { tabla = e.target.dataset.k; cargarTabla(); } };
+async function cargarTabla() {
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.k === tabla));
+  const cols = TABLAS[tabla][1];
+  $("thead").innerHTML = "<tr>" + cols.map(c => `<th>${esc(c)}</th>`).join("") + "</tr>";
+  try { const rows = await (await fetch(`/api/${tabla}?limit=30`)).json();
+    $("tbody").innerHTML = rows.length ? rows.map(r => "<tr>" + cols.map(c => {
+      let x = r[c]; if (c === "timestamp") x = new Date(x).toLocaleString(); else if (typeof x === "object") x = JSON.stringify(x);
+      return `<td>${esc(x)}</td>`; }).join("") + "</tr>").join("") : `<tr><td colspan="${cols.length}">Aún no hay registros.</td></tr>`;
+  } catch { $("tbody").innerHTML = `<tr><td colspan="${cols.length}">No se pudo consultar el backend.</td></tr>`; }
+}
+cargarGraficas(); cargarTabla();
+setInterval(() => { cargarGraficas(); cargarTabla(); }, 10000);
+</script>
+</body>
+</html>
