@@ -1,0 +1,9 @@
+# Contraseña de MongoDB: NUNCA subir
+.env
+
+# Compilados
+bin/
+
+# Python
+__pycache__/
+.venv/

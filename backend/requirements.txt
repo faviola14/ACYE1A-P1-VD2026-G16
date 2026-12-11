@@ -1,0 +1,11 @@
+# Dependencias de Python (backend en la Raspberry Pi).
+# En Raspberry Pi OS lo más fácil es instalarlas con apt:
+#   sudo apt install -y python3-flask python3-pymongo python3-dnspython \
+#        python3-paho-mqtt python3-dotenv python3-serial python3-gpiozero
+# O con pip dentro de un entorno virtual:  pip install -r requirements.txt
+flask>=2.2
+pymongo[srv]>=4.0
+paho-mqtt>=1.6
+python-dotenv>=1.0
+pyserial>=3.5
+gpiozero>=2.0
