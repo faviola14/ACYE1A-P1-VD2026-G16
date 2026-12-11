@@ -1,0 +1,5 @@
+.env
+.venv/
+*.o
+control_luz
+__pycache__/
