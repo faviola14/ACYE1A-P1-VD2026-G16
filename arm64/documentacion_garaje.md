@@ -258,7 +258,7 @@ Segun lo que retorne el modulo, se haran diferentes acciones
 
 ### Enlazamiento
 
-![Enlazamiento](../evidencias/gdb_garaje_1.png)
+![Enlazamiento](../evidencias/modulos/gdb_garaje_1.png)
 
 ### Pruebas
 En la terminal 1 se arranca el hilo de qemu, y en una segunda terminal llamamos a gdb para evaluar el hilo actualmente corriendo.
