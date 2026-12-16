@@ -428,4 +428,203 @@ Todas las consultas ordenan por `timestamp` descendente y limitan la cantidad de
 
 ## 8. Integración entre Python y ARM64
 
+Las decisiones de los subsistemas de gas, iluminación, garaje y agua las toman 4 programas en ensamblador ARM64. Python (`backend/casa.py`) solo lee los sensores, ejecuta el módulo, lee su código de retorno y aplica la acción.
+
+### Flujo de cada decisión
+
+1. El Arduino Mega lee los sensores y manda una línea por dato a la Raspberry Pi por USB (9600 baudios), por ejemplo `GAS:373` o `AGUA,820,180`.
+2. `casa.py` guarda la última lectura de cada sensor.
+3. Cada segundo, `casa.py` ejecuta el binario ARM64 del subsistema con las lecturas como argumentos de texto.
+4. El módulo ARM64 compara con sus umbrales y termina con un código de salida (registro `w0`).
+5. `casa.py` lee ese código y enciende o apaga el actuador correspondiente.
+6. Si el estado cambió, `casa.py` lo publica por MQTT y lo guarda en MongoDB Atlas.
+
+### La llamada desde Python
+
+Toda la comunicación pasa por la función `arm()` de `casa.py`:
+
+```python
+def arm(nombre, *argumentos):
+    """Ejecuta backend/bin/<nombre> y devuelve su código de salida (w0).
+    Devuelve -1 si el módulo todavía no está compilado."""
+    binario = config.BIN / nombre
+    if not binario.exists():
+        return -1
+    comando = [str(binario)] + [str(a) for a in argumentos]
+    return subprocess.run(comando, timeout=2).returncode
+```
+
+- `subprocess.run` ejecuta el binario como un programa aparte y espera a que termine.
+- Los argumentos viajan como texto (`"373"`); el módulo los convierte a entero con la subrutina `ascii_to_int` de `utils.s`.
+- `.returncode` es el valor que el módulo dejó en `w0` antes de la llamada al sistema `exit` (`mov x8, #93` y `svc #0`).
+- El `timeout=2` evita que un módulo trabado detenga toda la casa. Si el binario no existe, `arm()` devuelve -1 y ese subsistema no actúa.
+
+### Contrato de cada módulo
+
+| Módulo | Invocación | Códigos de retorno | Acción en Python |
+|---|---|---|---|
+| `evaluar_gas` | `evaluar_gas <lectura> <estado_anterior>` | 1 aire limpio, 2 precaución, 3 peligro, 0 error | 1: ventilador y buzzer apagados; 2: ventilador encendido; 3: ventilador y buzzer encendidos |
+| `control_luz` | `control_luz <nivel_ldr>` | 1 encender, 2 apagar, 0 error | Luces encendidas o apagadas (GPIO23 de la Pi y `LUZ:ON`/`LUZ:OFF` al pin 10 del Mega) |
+| `timer_garaje` | `timer_garaje <porton> <segundos> <auto>` | 0 esperar, 1 cerrar, 2 alerta | 1: manda `PORTON:CERRAR` al Mega; 2: estado ALERTA y alarma |
+| `control_bomba` | `control_bomba <cisterna> <tinaco>` | 1 encender, 2 apagar | 1: bomba encendida, respetando la pausa de seguridad; cualquier otro: bomba apagada |
+
+Un código fuera de lo esperado (error o -1) nunca enciende nada: `casa.py` deja el actuador como estaba o lo apaga, según el caso.
+
+### Ejemplo completo: gas con histéresis
+
+```python
+codigo = arm("evaluar_gas", lecturas["gas"], estado["codigo_gas"])
+if codigo in (1, 2, 3):
+    estado["codigo_gas"] = codigo      # se guarda para la siguiente llamada
+```
+
+El segundo argumento es el estado anterior. Así el módulo aplica la histéresis: una vez en peligro (3), solo vuelve a aire limpio cuando la lectura baja del umbral de salida. Python no guarda umbrales; solo guarda el último código que devolvió el ARM.
+
+### Estados de cisterna y tinaco sin comparar en Python
+
+Para mostrar VACÍO o LLENO sin comparar umbrales en Python, `casa.py` reutiliza `control_bomba` con un valor fijo en el otro argumento:
+
+| Llamada | Devuelve 1 cuando | Estado mostrado |
+|---|---|---|
+| `control_bomba <cisterna> 0` | la cisterna está llena | Cisterna LLENO, si no VACIO |
+| `control_bomba 1023 <tinaco>` | el tinaco está vacío | Tinaco VACIO, si no LLENO |
+
+### Lo que sí decide Python
+
+- **Monitoreo ambiental:** los umbrales de temperatura (`TEMP_ADVERTENCIA` y `TEMP_EMERGENCIA` en `config.py`), porque el enunciado lo permite para este subsistema.
+- **Tiempos:** la pausa de seguridad de la bomba y cuánto lleva abierto el portón, que se pasa como argumento a `timer_garaje`.
+- **Reglas de prioridad:** en emergencia de gas o temperatura, el ventilador no se puede apagar desde el dashboard.
+
+El Arduino Mega tampoco decide: solo lee los sensores y obedece las órdenes. Por ejemplo, manda `AUTO:1` cuando hay algo a menos de 20 cm del ultrasónico, pero quien decide si el portón cierra es `timer_garaje`.
+
+### Compilación
+
+Cada módulo vive en su carpeta de `arm64/` con su propio `utils.s`. El script `backend/compilar_arm.sh` ensambla con `as`, enlaza con `ld` y deja los ejecutables en `backend/bin/`, que es donde los busca `casa.py`. Si un módulo todavía no está, el script lo salta y `casa.py` avisa una sola vez con `[ARM] Falta bin/<nombre>`.
+
+```bash
+cd backend
+./compilar_arm.sh
+```
+
+Como `casa.py` ejecuta el binario en cada ciclo, al reemplazar un ejecutable en `backend/bin/` el cambio se aplica sin reiniciar `casa.py`.
+
 ## 9. Instalación y ejecución del sistema
+
+El sistema corre en una Raspberry Pi 4 con Raspberry Pi OS y un Arduino Mega conectado por USB. Todos los comandos de la Pi se ejecutan desde la carpeta `backend/` del repositorio.
+
+### Requisitos
+
+| Componente | Qué se necesita |
+|---|---|
+| Raspberry Pi 4 | Raspberry Pi OS, cargador de 5V y 3A, conexión a internet |
+| Arduino Mega 2560 | Cable USB a la Pi y Arduino IDE en una laptop para subir el código |
+| MongoDB Atlas | Un clúster gratis M0 |
+| Laptop | En la misma red que la Pi, para abrir el dashboard |
+
+### 1. Clonar el repositorio
+
+```bash
+cd ~
+git clone https://github.com/faviola14/ACYE1A-P1-VD2026-G16.git
+cd ACYE1A-P1-VD2026-G16/backend
+```
+
+### 2. Instalar los paquetes
+
+```bash
+sudo apt update
+sudo apt install -y mosquitto mosquitto-clients python3-flask python3-pymongo \
+     python3-dnspython python3-paho-mqtt python3-dotenv python3-serial python3-gpiozero
+```
+
+### 3. Configurar el broker MQTT
+
+Mosquitto escucha en el puerto 1883 para Python y en el 9001 (WebSockets) para el dashboard del navegador.
+
+```bash
+sudo cp ../mosquitto/casa.conf /etc/mosquitto/conf.d/casa.conf
+sudo systemctl restart mosquitto
+sudo systemctl enable mosquitto
+```
+
+### 4. Configurar MongoDB Atlas
+
+1. En cloud.mongodb.com, crear un clúster M0.
+2. En **Database Access**, crear un usuario con contraseña.
+3. En **Network Access**, agregar `0.0.0.0/0`.
+4. En **Database → Connect → Drivers → Python**, copiar la cadena `mongodb+srv://...`.
+5. En la Pi, crear el archivo `.env` con esa cadena y probar la conexión:
+
+```bash
+cp .env.example .env
+nano .env
+python3 probar_mongo.py
+```
+
+Debe responder `Conectado a Atlas`. El `.env` contiene la contraseña y está en `.gitignore`, así que no se sube al repositorio. Algunas redes, como la de la universidad, bloquean el puerto 27017; en ese caso se usa el hotspot de un teléfono.
+
+### 5. Compilar los módulos ARM64
+
+```bash
+./compilar_arm.sh
+```
+
+Cada módulo debe aparecer como `OK`. Los ejecutables quedan en `backend/bin/`.
+
+### 6. Subir el código al Arduino Mega
+
+1. En el Arduino IDE de la laptop, instalar las librerías **DHT sensor library** (Adafruit), **LiquidCrystal I2C** (Frank de Brabander) y **MFRC522** (GithubCommunity).
+2. Abrir `arduino/casa_mega/casa_mega.ino`, elegir la placa **Arduino Mega or Mega 2560** y el puerto, y subirlo.
+3. En el Monitor Serie (9600 baudios) deben aparecer `Firmware Version: 0x92` (lector RFID) y las lecturas cada segundo (`GAS:`, `AGUA,`, `LUZ:`, `GARAJE:`, `AUTO:`, `TEMP:`, `HUM:`).
+4. Cerrar el Monitor Serie y conectar el USB del Mega a la Pi. La Pi lo ve como `/dev/ttyACM0`.
+
+### 7. Registrar las tarjetas autorizadas
+
+El UID de cada tarjeta aparece en el Monitor Serie como `RFID:4B64FF03`. Para autorizarla:
+
+```bash
+python3 probar_mongo.py 4B64FF03 Nombre
+```
+
+Las tarjetas que no están registradas se rechazan automáticamente.
+
+### 8. Ejecutar el sistema
+
+En dos terminales de la Pi:
+
+```bash
+python3 casa.py     # terminal 1: la casa
+python3 app.py      # terminal 2: el dashboard
+```
+
+En la laptop, abrir `http://IP-DE-LA-PI:8000`. La IP se consulta con `hostname -I`.
+
+### 9. Verificar que todo funciona
+
+| Qué revisar | Resultado esperado |
+|---|---|
+| Terminal de `casa.py` | `Casa inteligente funcionando` y `[MQTT] Conectado al broker` |
+| Módulos ARM64 | Ningún aviso `[ARM] Falta bin/...` |
+| Dashboard | Indicador **En vivo** y lecturas actualizándose |
+| Tarjeta autorizada | `[RFID] ... -> ACCESO_CONCEDIDO` y el portón se abre |
+| MongoDB | `python3 probar_mongo.py` muestra documentos en las colecciones |
+
+### Arranque automático (opcional)
+
+Para que la casa y el dashboard arranquen solos al encender la Pi:
+
+```bash
+sudo cp servicios/casa.service servicios/dashboard.service /etc/systemd/system/
+sudo systemctl enable --now casa dashboard
+```
+
+### Problemas comunes
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| Dashboard dice "Sin conexión con el broker" | Mosquitto no tiene WebSockets | Revisar `/etc/mosquitto/conf.d/casa.conf` y `sudo systemctl status mosquitto` |
+| Gráficas y tablas vacías | No hay conexión a Atlas | Revisar `.env` y correr `probar_mongo.py` |
+| `could not open port /dev/ttyACM0` | Otro programa usa el puerto | Cerrar el Monitor Serie o los scripts de prueba |
+| `[ARM] Falta bin/...` | El módulo no está compilado | Correr `./compilar_arm.sh` |
+| `Firmware Version: 0x0` o `0xFF` | Falso contacto del RC522 | Revisar 3.3V, GND y los pines 50 a 53 |
+| Todas las tarjetas salen denegadas | La tarjeta no está en `rfid_users` | Registrarla con `probar_mongo.py <UID> <nombre>` |
