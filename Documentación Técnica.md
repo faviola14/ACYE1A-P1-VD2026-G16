@@ -376,6 +376,56 @@ Todas las consultas ordenan por `timestamp` descendente y limitan la cantidad de
 
 ## 7. Justificación de las decisiones de diseño
 
+### Módulo de Gas
+
+- El programa valida la cantidad de argumentos y que ambos puedan convertirse a números enteros.
+- La función `ascii_to_int` acepta dígitos decimales; no contempla signos, espacios ni otros formatos.
+- La implementación mostrada no valida que la lectura esté dentro del intervalo `0–1023`; ese intervalo aparece como rango esperado de la lectura del MQ-2, pero no se comprueba explícitamente en el código.
+- La implementación mostrada tampoco valida que el estado anterior sea únicamente `1`, `2` o `3`. Cualquier estado distinto de `3` sigue la evaluación normal, salvo que se agregue la validación opcional descrita anteriormente.
+- La conversión no incluye una comprobación explícita de desbordamiento si se recibe una cadena numérica extremadamente larga.
+- El módulo decide y devuelve un estado; la activación física de los actuadores depende de la integración con Python y el hardware.
+- Los umbrales son valores definidos por el proyecto. No deben interpretarse por sí solos como límites certificados de seguridad para instalaciones reales.
+
+### Módulo de Garage
+
+- **El módulo es una función pura.** No guarda estado entre ejecuciones: todo lo que necesita (si está abierto, el tiempo y la presencia) llega por argumentos. Es Python quien lleva la cuenta de los segundos.
+- **Estado seguro por defecto.** Ante `argc` incorrecto o portón cerrado devuelve 0, que no mueve el servomotor ni activa el buzzer. Con una obstrucción posible, nunca se ordena cerrar por un error.
+- **La alarma tiene prioridad sobre el cierre.** Se evalúa primero para que un vehículo presente nunca provoque un cierre.
+- **Alerta reversible.** Cuando el vehículo se retira, el mismo módulo devuelve 1, lo que cierra el portón y desactiva la alarma sin intervención manual.
+
+### Módulo de Iluminación
+
+- **Entrada inválida conserva el estado.** Ante datos corruptos el módulo devuelve 0 («sin decisión») y Python mantiene las luces como estaban. Es distinto del módulo de la bomba, donde un dato inválido apaga el actuador por seguridad. Aquí encender o apagar por un dato corrupto produciría parpadeos sin ningún beneficio.
+- **Un código extra fuera del enunciado.** El enunciado define solo los códigos 1 y 2. El 0 es una adición para los errores, y el código de integración lo trata de forma segura.
+- **Sin histéresis.** El módulo tiene un único argumento y no conoce el estado anterior, así que con un nivel de luz que oscile alrededor de 400 las luces pueden parpadear.
+- **Polaridad del sensor.** El módulo asume que un valor menor significa menos luz. Según cómo se conecte el divisor de voltaje del LDR, la lectura puede salir al revés; en ese caso hay que invertir el cálculo en el Arduino antes de enviarla (por ejemplo `1023 - lectura`). Si no, la lógica queda invertida.
+- **Umbral fijo.** `UMBRAL_NOCHE` está en `.equ`, así que cambiarlo requiere recompilar. Debe calibrarse con la iluminación real donde esté la maqueta.
+
+### Módulo de Bomba de Agua
+
+**Modo seguro por defecto.** Ante cualquier dato inválido el módulo apaga la bomba. Una bomba apagada por error es menos grave que una que trabaja en seco o desborda el tinaco.
+- **Sin histéresis.** El módulo recibe solo dos argumentos y no conoce su estado anterior, así que enciende cuando el tinaco está en `<= 300` y devuelve 2 apenas el nivel supera 300. Por eso los ciclos de bombeo son cortos, algo que el propio enunciado reconoce al decir que no es obligatorio mostrar la bomba en el dashboard. Si se quisiera llenar hasta `UMBRAL_LLENO`, haría falta un tercer argumento con el estado actual de la bomba, como hace `evaluar_gas` con la alarma, pero el enunciado fija la firma con dos argumentos.
+- **Pausa de seguridad entre ciclos.** El subsistema 6 la exige. Es una espera por tiempo, no una comparación de umbrales, y la implementa Python. Conviene confirmar con el auxiliar que esto es válido.
+- **Polaridad del sensor.** El módulo asume que un valor mayor significa más agua. Los YL-69 suelen dar valores menores con más humedad, así que el Arduino o Python deben convertir la lectura (por ejemplo `1023 - lectura`) antes de llamar al módulo. Si no, la lógica queda invertida.
+- **Umbrales fijos.** Están en `.equ`, así que cambiarlos requiere recompilar. Deben calibrarse con los recipientes reales de la maqueta.
+
+### MongoDB
+
+- **Un documento por evento o lectura.** Facilita filtrar por `source` y por rango de tiempo, y ordenar por `timestamp`.
+- **Un solo documento de estado.** Con `_id` fijo y `upsert`, `system_status` no crece con el tiempo y se lee en una consulta.
+- **Registrar solo cambios en `events`.** Evita llenar la colección con el mismo estado repetido en cada ciclo.
+- **Fechas como `Date`.** Permite filtrar y ordenar por rango de tiempo directamente en MongoDB.
+- **Cadena de conexión en `.env`.** La clave no queda en el repositorio ni llega al navegador.
+- **Registro de comandos en la Raspberry.** Es quien valida y ejecuta cada orden, así que el resultado (`EJECUTADO` o `RECHAZADO`) queda guardado junto con ella.
+
+### MQTT
+
+- **Un tópico por variable.** Cada sensor y actuador tiene su propio tópico, lo que permite suscribirse solo a lo necesario y que el dashboard actualice cada indicador de forma independiente.
+- **Dos listeners.** Python y el backend usan MQTT sobre TCP (1883), mientras que los navegadores solo pueden usar WebSockets (9001).
+- **Mensajes retenidos en los estados.** Así el dashboard muestra la situación real de la casa desde el primer instante.
+- **Validación doble de los comandos.** El dashboard bloquea los controles y la Raspberry Pi vuelve a validar, de modo que un cliente MQTT cualquiera no puede saltarse el bloqueo por emergencia.
+- **Sin autenticación.** `allow_anonymous true` es aceptable porque el broker solo se usa en la red local de la maqueta, y el control desde fuera de la red está fuera del alcance del proyecto. Los puertos 1883 y 9001 no deben exponerse a internet. Como mejora opcional se pueden agregar usuario y contraseña con `password_file`.
+
 ## 8. Integración entre Python y ARM64
 
 ## 9. Instalación y ejecución del sistema
