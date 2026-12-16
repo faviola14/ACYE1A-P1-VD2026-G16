@@ -2,13 +2,195 @@
 
 Proyecto 1 «Casa inteligente con módulos ARM» · Arquitectura de Computadores y Ensambladores 1 · Grupo 16
 
+
 ## 1. Diagrama de arquitectura del sistema
+
+La casa inteligente está basada en una arquitectura IoT que integra sensores, actuadores, sistemas embebidos y servicios de software para automatizar y supervisar diferentes funciones de una vivienda.
+
+El Arduino Mega 2560 se encarga de adquirir las lecturas de los sensores, mientras que la Raspberry Pi procesa la información mediante un backend desarrollado en Python y módulos de decisión implementados en ensamblador ARM64.
+
+El sistema utiliza Mosquitto como broker MQTT, MongoDB para el almacenamiento de información y un dashboard web para el monitoreo y control de los dispositivos.
+
+<p align="center">
+  <img src="img/Diagrama de arquitectura.png" width="100%" alt="Diagrama de arquitectura">
+</p>
+
+<p align="center">
+  <em>Figura 1. Arquitectura general del sistema.</em>
+</p>
+
+La arquitectura se divide en las siguientes capas:
+
+- **Adquisición:** sensores y Arduino Mega.
+- **Procesamiento:** Raspberry Pi, Python y módulos ARM64.
+- **Actuación:** LEDs, servomotor, ventilador, bomba y alarma.
+- **Comunicación:** USB serial y MQTT.
+- **Almacenamiento:** MongoDB.
+- **Presentación:** dashboard web.
+
 
 ## 2. Diagrama de conexiones electrónicas
 
+Las conexiones electrónicas se distribuyen entre el Arduino Mega y la Raspberry Pi. El Arduino gestiona la lectura de los sensores y el control de determinados periféricos, mientras que la Raspberry Pi controla los relés y la alarma mediante sus pines GPIO.
+
+Ambos dispositivos se comunican mediante USB serial a 9600 baudios.
+
+<p align="center">
+  <img src="img/Diagrama de conexiones electrónicas.png" width="100%" alt="Diagrama de conexiones electrónicas">
+</p>
+
+<p align="center">
+  <em>Figura 2. Conexiones electrónicas del sistema.</em>
+</p>
+
+### Conexiones del Arduino Mega
+
+| Componente | Pines |
+| --- | --- |
+| Sensor MQ-2 | A0 |
+| Sensor de cisterna YL-69 | A1 |
+| Sensor de tinaco YL-69 | A2 |
+| Sensor LDR | A3 |
+| Sensor DHT11 | D6 |
+| Sensor ultrasónico | TRIG D7, ECHO D8 |
+| Servomotor | D9 |
+| Iluminación exterior (5 LEDs) | D10 |
+| RFID RC522 | RST 5, SS 53, SCK 52, MOSI 51, MISO 50 |
+| Pantalla LCD I2C | SDA 20, SCL 21 |
+
+### Conexiones de la Raspberry Pi
+
+| Componente | GPIO BCM | Pin físico |
+| --- | --- | --- |
+| Buzzer | GPIO17 | 11 |
+| Relé del ventilador | GPIO27 | 13 |
+| Relé de la bomba | GPIO22 | 15 |
+| Arduino Mega | USB serial | USB |
+
+El diagrama representa las conexiones de señal de los componentes. La alimentación, resistencias y etapas de potencia dependen del montaje electrónico de la maqueta.
+
+
 ## 3. Diagrama de flujo de datos
 
+El flujo de datos inicia con las lecturas obtenidas por los sensores. El Arduino Mega transmite esta información a la Raspberry Pi, donde el backend procesa los datos y ejecuta los módulos ARM64 correspondientes.
+
+Los resultados determinan las acciones de los actuadores. Posteriormente, la información se publica mediante MQTT y se almacena en MongoDB para su consulta desde el dashboard.
+
+<p align="center">
+  <img src="img/Diagrama de flujo de datos.png" width="100%" alt="Diagrama de flujo de datos">
+</p>
+
+<p align="center">
+  <em>Figura 3. Flujo de datos del sistema.</em>
+</p>
+
+El proceso se divide en las siguientes etapas:
+
+1. Los sensores obtienen información del entorno.
+2. El Arduino Mega transmite las lecturas mediante comunicación serial.
+3. Python recibe y procesa la información.
+4. Los módulos ARM64 generan códigos de retorno para las decisiones automáticas.
+5. Se ejecutan las acciones correspondientes sobre los actuadores.
+6. MQTT distribuye las lecturas y estados del sistema.
+7. MongoDB almacena la información histórica.
+8. El dashboard presenta la información y permite enviar órdenes manuales.
+
+
 ## 4. Documentación de los subsistemas
+
+### 4.1. Monitoreo ambiental
+
+Utiliza un sensor DHT11 conectado al Arduino Mega para medir la temperatura y humedad de la vivienda. Las lecturas se envían cada dos segundos a la Raspberry Pi para su procesamiento y visualización.
+
+El sistema contempla estados normales, advertencias desde los 30 °C y emergencias desde los 35 °C.
+
+### 4.2. Monitoreo de cisterna y tinaco
+
+Utiliza dos sensores YL-69 conectados a los pines A1 y A2 del Arduino Mega. Estos proporcionan información sobre los niveles de agua disponibles en ambos depósitos.
+
+Las lecturas se utilizan para determinar cuándo es necesario activar o desactivar la bomba de agua.
+
+### 4.3. Iluminación exterior
+
+Utiliza un sensor LDR conectado al pin A3 para medir la luminosidad ambiental y cinco LEDs para representar la iluminación exterior.
+
+El módulo ARM64 `control_luz` compara la lectura con un umbral de 400.
+
+- Lectura menor o igual a 400: encender luces.
+- Lectura mayor a 400: apagar luces.
+
+El firmware del Arduino controla la iluminación mediante el pin D10 y permite recibir órdenes manuales desde el backend.
+
+### 4.4. Control del garaje
+
+Utiliza un sensor ultrasónico para detectar vehículos u obstáculos y un servomotor conectado al pin D9 para abrir o cerrar el portón.
+
+El módulo ARM64 `timer_garaje` evalúa el tiempo de apertura y la presencia detectada para determinar el cierre automático o generar una advertencia.
+
+### 4.5. Ventilación
+
+Controla un ventilador mediante un relé conectado al GPIO27 de la Raspberry Pi.
+
+Su funcionamiento depende de las condiciones ambientales y los estados de detección de gas. También admite control manual, respetando las condiciones de seguridad.
+
+### 4.6. Llenado automático de agua
+
+El módulo ARM64 `control_bomba` analiza las lecturas de la cisterna y el tinaco para determinar si debe activarse la bomba.
+
+La bomba se activa cuando el nivel de la cisterna es igual o superior a 700 y el nivel del tinaco es igual o inferior a 300.
+
+El control se realiza mediante un relé conectado al GPIO22 de la Raspberry Pi.
+
+### 4.7. Detección de gas y humo
+
+Utiliza un sensor MQ-2 conectado al pin A0 del Arduino Mega.
+
+El módulo ARM64 de gas clasifica las lecturas en tres estados: normal, advertencia y emergencia. Dependiendo del resultado, el sistema puede activar la ventilación y la alarma sonora.
+
+### 4.8. Panel de visualización local
+
+Utiliza una pantalla LCD de 16x2 caracteres conectada al Arduino Mega mediante comunicación I2C, con dirección `0x27`.
+
+Permite mostrar mensajes informativos, estados del garaje y resultados de acceso mediante RFID.
+
+### 4.9. Alarma sonora
+
+Utiliza un buzzer conectado al GPIO17 de la Raspberry Pi.
+
+Se activa ante condiciones de emergencia por gas o temperatura, además de determinadas advertencias relacionadas con el garaje.
+
+### 4.10. Control de acceso RFID
+
+Utiliza un lector RFID RC522 conectado al Arduino Mega mediante comunicación SPI.
+
+El identificador UID de cada tarjeta se transmite a la Raspberry Pi, donde se verifica si cuenta con autorización.
+
+El sistema permite o deniega el acceso, actualiza la pantalla LCD y registra el evento en MongoDB.
+
+### 4.11. Comunicación MQTT
+
+Utiliza Eclipse Mosquitto como broker para intercambiar información entre el backend y el dashboard.
+
+Permite publicar lecturas de sensores, estados de actuadores y recibir comandos de control mediante un modelo de publicación y suscripción.
+
+### 4.12. Almacenamiento en MongoDB
+
+Se encarga de almacenar las lecturas de los sensores, eventos, comandos, usuarios RFID, registros de acceso y estados del sistema.
+
+La información permite consultar el historial de funcionamiento de la casa inteligente mediante el backend y la API REST.
+
+### 4.13. Dashboard web
+
+Es la interfaz gráfica que permite monitorear y controlar la casa inteligente.
+
+Presenta las lecturas de los sensores, estados de los actuadores, alertas e información histórica. También permite enviar órdenes manuales a los actuadores habilitados.
+
+La comunicación en tiempo real se realiza mediante MQTT, mientras que las consultas históricas y la gestión RFID utilizan la API REST.
+
+### Integración de los subsistemas
+
+Todos los subsistemas trabajan de manera coordinada mediante el backend desarrollado en Python, que integra la comunicación con el Arduino Mega, la ejecución de los módulos ARM64, el control de los actuadores y la comunicación con MQTT y MongoDB.
+
 
 ## 5. Comunicación MQTT: broker y tópicosTópicos MQTT
 
